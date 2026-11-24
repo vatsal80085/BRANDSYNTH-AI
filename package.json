@@ -1,0 +1,27 @@
+{
+  "name": "brandsynth-ai",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "dev": "concurrently -n FRONTEND,BACKEND,AI -c blue,green,yellow \"npm run dev --prefix frontend\" \"npm run dev --prefix backend\" \"cd ai-engine && source .venv/bin/activate && uvicorn app.main:app --reload --port 8000\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vatsal80085/BRANDSYNTH-AI.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/vatsal80085/BRANDSYNTH-AI/issues"
+  },
+  "homepage": "https://github.com/vatsal80085/BRANDSYNTH-AI#readme",
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}
