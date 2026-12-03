@@ -1,4 +1,4 @@
-"""Health check endpoint router."""
+"""Liveness and dependency health endpoint."""
 
 from datetime import UTC, datetime
 
@@ -10,17 +10,20 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health_check(request: Request) -> HealthResponse:
-    """Report AI Engine service health and LLM adapter readiness."""
+async def get_health(request: Request) -> HealthResponse:
+    """Return service liveness and LLM adapter configuration status."""
     settings = request.app.state.settings
-    adapter = request.app.state.llm_adapter
+    llm_adapter = request.app.state.llm_adapter
+
     provider_status = (
         "configured"
-        if settings.llm_provider != "local" and adapter.is_configured()
+        if llm_adapter.provider_name != "local" and llm_adapter.is_configured()
         else "local_fallback"
     )
+    overall_status = "healthy" if llm_adapter.is_configured() else "degraded"
+
     return HealthResponse(
-        status="healthy",
+        status=overall_status,
         service=settings.app_name,
         version=settings.app_version,
         timestamp=datetime.now(UTC),

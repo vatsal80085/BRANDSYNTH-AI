@@ -1,4 +1,4 @@
-"""LangGraph shared BrandState definition and initialization helper."""
+"""Typed LangGraph shared state definition for BrandSynth AI."""
 
 import operator
 from typing import Annotated, Any, TypedDict
@@ -7,31 +7,35 @@ from app.schemas.brief import BusinessBriefInput, GenerationOptions
 
 
 class BrandState(TypedDict, total=False):
-    """Typed shared state flowing across BrandSynth LangGraph nodes."""
+    """Shared state passed across all BrandSynth AI LangGraph nodes."""
 
     run_id: str
+    project_id: str | None
     request_id: str
-    user_id: str | None
+
     brief: dict[str, Any]
     options: dict[str, Any]
 
-    business_profile: dict[str, Any]
-    audience_profile: dict[str, Any]
-    assumptions: list[str]
-    clarifying_questions: list[str]
-    market_insights: dict[str, Any]
-    research_sources: list[dict[str, Any]]
-    brand_strategy: dict[str, Any]
+    discovery: dict[str, Any]
+    market_research: dict[str, Any]
+    strategy: dict[str, Any]
     visual_identity: dict[str, Any]
-
     validation: dict[str, Any]
-    affected_components: list[str]
+
+    affected_sections: list[str]
     revision_count: int
     max_refinement_attempts: int
-    user_feedback: dict[str, Any] | None
+    model_calls: int
+    max_model_calls: int
 
+    refinement_target: str | None
+    refinement_feedback: str | None
+    rerun_strategy: bool
+    rerun_visual: bool
+
+    current_step: str | None
     status: str
-    node_traces: Annotated[list[dict[str, Any]], operator.add]
+    logs: Annotated[list[dict[str, Any]], operator.add]
     errors: Annotated[list[dict[str, Any]], operator.add]
 
 
@@ -40,10 +44,15 @@ def build_initial_state(
     request_id: str,
     brief: BusinessBriefInput | dict[str, Any],
     options: GenerationOptions | dict[str, Any] | None = None,
-    user_id: str | None = None,
+    project_id: str | None = None,
+    max_model_calls: int = 12,
 ) -> BrandState:
-    """Create a JSON-serializable initial BrandState for a generation run."""
-    brief_dict = brief.model_dump() if isinstance(brief, BusinessBriefInput) else dict(brief)
+    """Create the initial BrandState payload for a generation run."""
+    brief_dict = (
+        brief.model_dump(by_alias=True)
+        if isinstance(brief, BusinessBriefInput)
+        else dict(brief)
+    )
     if options is None:
         options_dict = GenerationOptions().model_dump()
     elif isinstance(options, GenerationOptions):
@@ -53,20 +62,21 @@ def build_initial_state(
 
     return BrandState(
         run_id=run_id,
+        project_id=project_id,
         request_id=request_id,
-        user_id=user_id,
         brief=brief_dict,
         options=options_dict,
-        assumptions=[],
-        clarifying_questions=[],
-        market_insights={},
-        research_sources=[],
-        validation={},
-        affected_components=[],
+        affected_sections=[],
         revision_count=0,
         max_refinement_attempts=int(options_dict.get("max_refinement_attempts", 2)),
-        user_feedback=None,
-        status="received",
-        node_traces=[],
+        model_calls=0,
+        max_model_calls=max_model_calls,
+        refinement_target=None,
+        refinement_feedback=None,
+        rerun_strategy=True,
+        rerun_visual=True,
+        current_step="validate_brief",
+        status="running",
+        logs=[],
         errors=[],
     )
