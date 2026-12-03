@@ -1,11 +1,11 @@
-"""Brand Discovery Agent implementation."""
+"""Brand Discovery Agent: extracts structured business, audience, and assumptions."""
 
 from app.agents.base import BaseBrandAgent
 from app.schemas.agents import DiscoveryInput, DiscoveryOutput
 
 
 class BrandDiscoveryAgent(BaseBrandAgent[DiscoveryInput, DiscoveryOutput]):
-    """Extracts structured business facts, audience profile, assumptions, and open questions."""
+    """Analyzes the submitted business brief into structured brand discovery insights."""
 
     node_name = "discovery"
     input_schema = DiscoveryInput
@@ -13,8 +13,9 @@ class BrandDiscoveryAgent(BaseBrandAgent[DiscoveryInput, DiscoveryOutput]):
 
     def system_instruction(self) -> str:
         return (
-            "You are the BrandSynth Brand Discovery Agent. "
-            "Extract verified facts from the submitted business brief into business_profile and audience_profile. "
-            "Record missing context in assumptions and clarifying_questions. "
-            "Never invent competitor names, market statistics, or unstated claims."
+            "You are the Brand Discovery Agent for BrandSynth AI. "
+            "Extract a concise business summary, core offering, target audience segments, "
+            "customer needs, pain points, 3-6 brand values, 3-5 brand personality traits, and differentiators. "
+            "Explicitly list assumptions when brief details are open-ended, and add practical open questions. "
+            "Ground every statement strictly in the submitted brief without inventing external statistics."
         )

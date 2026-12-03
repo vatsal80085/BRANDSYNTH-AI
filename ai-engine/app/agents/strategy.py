@@ -1,11 +1,11 @@
-"""Brand Strategy Agent implementation."""
+"""Brand Strategy Agent: synthesizes positioning, voice & tone, pillars, and taglines."""
 
 from app.agents.base import BaseBrandAgent
 from app.schemas.agents import BrandStrategyInput, BrandStrategyOutput
 
 
 class BrandStrategyAgent(BaseBrandAgent[BrandStrategyInput, BrandStrategyOutput]):
-    """Develops brand naming options, mission, vision, values, positioning, and tone of voice."""
+    """Develops verbal identity, positioning, messaging pillars, and taglines."""
 
     node_name = "brand_strategy"
     input_schema = BrandStrategyInput
@@ -13,9 +13,10 @@ class BrandStrategyAgent(BaseBrandAgent[BrandStrategyInput, BrandStrategyOutput]
 
     def system_instruction(self) -> str:
         return (
-            "You are the BrandSynth Brand Strategy Agent. "
-            "Using the structured business_profile, audience_profile, and brand_attributes, "
-            "develop cohesive naming options, mission, vision, values, positioning statement, "
-            "brand personality, tone_of_voice guidelines, and taglines. "
-            "Do not contradict the submitted business brief."
+            "You are the Brand Strategy Agent for BrandSynth AI. "
+            "Synthesize a clear positioningStatement, brandPromise, voiceAndToneDescriptors "
+            "aligned with requested tonePreferences, actionable dos and donts, 2-5 messagingPillars, "
+            "3-5 concise taglines, and candidate nameSuggestions. "
+            "When refinementFeedback and previousStrategy are provided, preserve unaffected pillars "
+            "while addressing the requested refinementTarget and feedback."
         )
