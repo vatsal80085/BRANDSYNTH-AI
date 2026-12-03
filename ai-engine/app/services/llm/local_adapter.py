@@ -1,24 +1,24 @@
-"""Deterministic local synthesis adapter for offline development and testing."""
+"""Deterministic, brief-aware local LLM adapter for zero-cost testing and MVP dev."""
 
 import json
 import re
 import time
-from typing import Any, TypeVar
+from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
-from app.config.settings import Settings
 from app.schemas.agents import (
-    AudienceProfile,
-    BrandNameOption,
+    BrandColourSwatch,
+    BrandNameSuggestion,
     BrandStrategyOutput,
-    BusinessProfile,
-    ColorSwatch,
+    CompetitorInsight,
     DiscoveryOutput,
-    LogoConceptBrief,
-    PositioningStatement,
-    ToneOfVoice,
-    TypographyRole,
+    LogoConceptDirection,
+    MarketResearchOutput,
+    SemanticConsistencyAssessment,
+    TypographyPairingItem,
+    TypographyPairingSet,
+    ValidationCheckItem,
     VisualIdentityOutput,
 )
 from app.schemas.common import TokenUsage
@@ -27,143 +27,172 @@ from app.services.llm.base import (
     LLMMessage,
     LLMProviderAdapter,
     LLMRequestConfig,
-    ProviderConfigError,
     ProviderOutputValidationError,
 )
+from app.tools.accessibility import ensure_aa_contrast, evaluate_palette_wcag
 
-T = TypeVar("T", bound=BaseModel)
-
-_STOPWORDS = {
-    "and",
-    "for",
-    "the",
-    "with",
-    "from",
-    "into",
-    "that",
-    "this",
-    "your",
-    "our",
-    "selling",
-    "based",
-    "platform",
-    "service",
-    "product",
-    "company",
-    "startup",
-    "brand",
-    "solution",
-    "solutions",
-    "app",
-    "users",
-}
+_JSON_BLOCK_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL)
 
 
-def _extract_context_json(messages: list[LLMMessage]) -> dict[str, Any]:
-    """Extract the structured JSON payload embedded in the user prompt."""
+def _extract_context(messages: list[LLMMessage]) -> dict[str, Any]:
     for msg in reversed(messages):
         if msg.role != "user":
             continue
-        match = re.search(r"```json\s*(\{.*?\})\s*```", msg.content, flags=re.DOTALL)
+        match = _JSON_BLOCK_RE.search(msg.content)
         if match:
-            return json.loads(match.group(1))
-        stripped = msg.content.strip()
-        if stripped.startswith("{") and stripped.endswith("}"):
-            return json.loads(stripped)
-    raise ProviderOutputValidationError("No JSON context payload found in prompt messages.")
-
-
-def _extract_keywords(text: str, limit: int = 4) -> list[str]:
-    words = re.findall(r"[A-Za-z]{4,}", text.lower())
-    seen: list[str] = []
-    for word in words:
-        if word in _STOPWORDS or word in seen:
+            try:
+                return json.loads(match.group(1))
+            except json.JSONDecodeError:
+                pass
+        try:
+            parsed = json.loads(msg.content)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
             continue
-        seen.append(word)
-        if len(seen) >= limit:
-            break
-    return seen or ["craft", "pulse", "core"]
+    return {}
 
 
-def _title_word(word: str) -> str:
-    return word.capitalize()
+def _brand_title(brief: dict[str, Any]) -> str:
+    name = (brief.get("businessName") or "").strip()
+    if name:
+        return name
+    industry = (brief.get("industry") or "Nova").strip()
+    first_word = re.sub(r"[^A-Za-z0-9]", "", industry.split()[0]) if industry else "Nova"
+    return f"{first_word or 'Nova'}Craft"
 
 
-def _select_palette_and_typography(
-    industry: str,
-    personality: list[str],
-    design_constraints: list[str],
-) -> tuple[list[ColorSwatch], list[TypographyRole], list[str], str]:
-    corpus = " ".join([industry, *personality, *design_constraints]).lower()
+def _select_palette(
+    brief: dict[str, Any],
+    refinement_feedback: str | None = None,
+) -> tuple[list[BrandColourSwatch], str]:
+    feedback_lower = (refinement_feedback or "").lower()
+    corpus = " ".join(
+        [
+            str(brief.get("industry", "")),
+            str(brief.get("description", "")),
+            " ".join(brief.get("colourPreferences", [])),
+            " ".join(brief.get("tonePreferences", [])),
+        ]
+    ).lower()
+    avoid_blob = " ".join(brief.get("colourAvoid", [])).lower()
 
-    if any(k in corpus for k in ("fintech", "finance", "bank", "b2b", "saas", "enterprise", "security")):
-        palette = [
-            ColorSwatch(role="primary", name="Deep Harbor Navy", hex="#102A43", usage="Primary brand headers, key CTAs, and trust anchors"),
-            ColorSwatch(role="secondary", name="Slate Steel", hex="#334E68", usage="Secondary navigation, cards, and supporting UI chrome"),
-            ColorSwatch(role="accent", name="Signal Teal", hex="#0E9F6E", usage="Positive metrics, active highlights, and conversion buttons"),
-            ColorSwatch(role="neutral_light", name="Crisp Alabaster", hex="#F8FAFC", usage="Primary page backgrounds and spacious surfaces"),
-            ColorSwatch(role="neutral_dark", name="Carbon Ink", hex="#0F172A", usage="Body copy and high-contrast data labels"),
+    # Check explicit refinement feedback first so refinement requests override initial theme
+    target_text = feedback_lower if feedback_lower else corpus
+    if any(k in target_text for k in ("calm", "serene", "soft", "muted", "sage", "wellness", "eco", "organic")):
+        candidates = [
+            ("primary", "Deep Forest Sage", "#22543D", "Primary brand mark, hero surfaces, and headings"),
+            ("secondary", "Muted Slate Olive", "#3D5A4C", "Secondary labels, cards, and supporting badges"),
+            ("accent", "Warm Sand Amber", "#B7791F", "Interactive highlights, feature tags, and subtle accents"),
+            ("neutral", "Warm Oat Linen", "#FAF8F4", "Breathable primary background surface"),
         ]
-        typography = [
-            TypographyRole(role="heading", font_family="Plus Jakarta Sans", category="sans-serif", usage_rationale="Geometric clarity that communicates precision and modern authority"),
-            TypographyRole(role="body", font_family="Inter", category="sans-serif", usage_rationale="High legibility across dense dashboards, tables, and mobile screens"),
-            TypographyRole(role="accent", font_family="JetBrains Mono", category="monospace", usage_rationale="Structured clarity for financial figures, codes, and metrics"),
+    elif any(k in target_text for k in ("chai", "coffee", "cafe", "book", "earthy", "terracotta", "food", "snack", "bakery")):
+        candidates = [
+            ("primary", "Masala Terracotta", "#8C3B23", "Primary brand mark, hero banners, and primary CTAs"),
+            ("secondary", "Roasted Espresso", "#4A2C21", "Headings, packaging seals, and editorial borders"),
+            ("accent", "Saffron Marigold", "#C87A19", "Highlight ribbons, badges, and callout accents"),
+            ("neutral", "Parchment Cream", "#FBF7F0", "Primary breathable background canvas"),
         ]
-        keywords = ["precision", "clarity", "structured", "dependable", "modern"]
-        style = "clean geometric monogram"
-    elif any(k in corpus for k in ("luxury", "boutique", "fashion", "jewelry", "beauty", "editorial")):
-        palette = [
-            ColorSwatch(role="primary", name="Obsidian Espresso", hex="#1F1A17", usage="Primary wordmark, editorial titles, and anchor surfaces"),
-            ColorSwatch(role="secondary", name="Warm Taupe", hex="#8C7A6B", usage="Subheadings, dividers, and secondary packaging accents"),
-            ColorSwatch(role="accent", name="Burnished Gold", hex="#C89D54", usage="Hero callouts, foil stamps, and signature highlights"),
-            ColorSwatch(role="neutral_light", name="Soft Ivory", hex="#FAF7F2", usage="Airy backgrounds and print stationery"),
-            ColorSwatch(role="neutral_dark", name="Charcoal Velvet", hex="#2D2622", usage="Long-form editorial copy and captions"),
+    elif any(k in target_text for k in ("law", "legal", "finance", "fintech", "ledger", "bank", "b2b", "enterprise", "navy")):
+        candidates = [
+            ("primary", "Deep Harbor Navy", "#102A43", "Primary navigation, headings, and institutional trust anchors"),
+            ("secondary", "Slate Graphite", "#334E68", "Secondary chrome, table headers, and muted badges"),
+            ("accent", "Signal Teal", "#0D7A5F", "Verified status badges and primary interactive CTAs"),
+            ("neutral", "Crisp Alabaster", "#F8FAFC", "Clean high-contrast dashboard canvas"),
         ]
-        typography = [
-            TypographyRole(role="heading", font_family="Cormorant Garamond", category="serif", usage_rationale="High-contrast editorial elegance for display headlines"),
-            TypographyRole(role="body", font_family="DM Sans", category="sans-serif", usage_rationale="Understated modern readability balancing the expressive serif"),
-        ]
-        keywords = ["refined", "tactile", "editorial", "timeless", "poised"]
-        style = "minimalist bespoke wordmark with subtle crest"
-    elif any(k in corpus for k in ("food", "snack", "beverage", "nutrition", "plant", "millet", "organic", "wellness")):
-        palette = [
-            ColorSwatch(role="primary", name="Harvest Terracotta", hex="#D95D39", usage="Energetic hero banners, packaging focal points, and primary CTAs"),
-            ColorSwatch(role="secondary", name="Millet Emerald", hex="#2E6F40", usage="Natural ingredient badges, trust indicators, and category tags"),
-            ColorSwatch(role="accent", name="Sunlit Amber", hex="#F2A93B", usage="Flavor callouts, nutritional highlights, and energetic accents"),
-            ColorSwatch(role="neutral_light", name="Oat Cream", hex="#FDF8F0", usage="Warm approachable canvas for web and packaging labels"),
-            ColorSwatch(role="neutral_dark", name="Roasted Espresso", hex="#2B2118", usage="High-contrast body copy and nutritional legibility"),
-        ]
-        typography = [
-            TypographyRole(role="heading", font_family="Outfit", category="sans-serif", usage_rationale="Friendly, bold geometric shapes that feel energetic and approachable"),
-            TypographyRole(role="body", font_family="Nunito Sans", category="sans-serif", usage_rationale="Clear, warm readability for ingredient stories and mobile browsing"),
-        ]
-        keywords = ["vibrant", "wholesome", "approachable", "grounded", "energetic"]
-        style = "bold friendly emblem paired with rounded wordmark"
     else:
-        palette = [
-            ColorSwatch(role="primary", name="Cobalt Horizon", hex="#1D4ED8", usage="Primary brand mark, headers, and main call-to-action buttons"),
-            ColorSwatch(role="secondary", name="Indigo Slate", hex="#4338CA", usage="Supporting banners, secondary badges, and section accents"),
-            ColorSwatch(role="accent", name="Coral Spark", hex="#F97316", usage="Interactive highlights, badges, and energetic visual cues"),
-            ColorSwatch(role="neutral_light", name="Cloud Mist", hex="#F8FAFC", usage="Clean digital surfaces and breathable white space"),
-            ColorSwatch(role="neutral_dark", name="Graphite Black", hex="#111827", usage="Primary body text and high-contrast iconography"),
+        candidates = [
+            ("primary", "Cobalt Indigo", "#2B2D7A", "Primary brand mark, navigation, and hero headlines"),
+            ("secondary", "Steel Slate", "#3B4A62", "Secondary UI containers and supporting labels"),
+            ("accent", "Ocean Teal", "#0E7490", "Primary interactive buttons and highlight accents"),
+            ("neutral", "Porcelain Canvas", "#F8FAFC", "Primary breathable surface canvas"),
         ]
-        typography = [
-            TypographyRole(role="heading", font_family="Space Grotesk", category="sans-serif", usage_rationale="Distinctive contemporary character for memorable brand headlines"),
-            TypographyRole(role="body", font_family="Inter", category="sans-serif", usage_rationale="Balanced, readable proportions across web and print touchpoints"),
+
+    # Respect colourAvoid overrides if a candidate collides with an avoided term
+    swatches: list[BrandColourSwatch] = []
+    neutral_hex = candidates[-1][2]
+    for role, name, hex_code, usage in candidates:
+        resolved_name, resolved_hex = name, hex_code
+        if "yellow" in avoid_blob and ("amber" in name.lower() or "saffron" in name.lower()):
+            resolved_name, resolved_hex = "Signal Emerald", "#1E6F50"
+        if "pink" in avoid_blob and "rose" in name.lower():
+            resolved_name, resolved_hex = "Deep Slate Teal", "#1F5E63"
+        if role in {"primary", "secondary"}:
+            resolved_hex = ensure_aa_contrast(resolved_hex, neutral_hex, min_ratio=4.5)
+        swatches.append(
+            BrandColourSwatch(role=role, name=resolved_name, hex=resolved_hex, usage=usage)
+        )
+
+    prefs = brief.get("colourPreferences") or []
+    avoid = brief.get("colourAvoid") or []
+    rationale = (
+        f"Selected to align with the {brief.get('industry', 'target')} category and "
+        f"requested tone while maintaining WCAG AA (>= 4.5:1) contrast on {neutral_hex}."
+    )
+    if prefs:
+        rationale += f" Incorporates colour preferences ({', '.join(prefs)})."
+    if avoid:
+        rationale += f" Explicitly excludes avoided colours ({', '.join(avoid)})."
+    if refinement_feedback:
+        rationale += f" Tuned per refinement instruction: '{refinement_feedback}'."
+    return swatches, rationale
+
+
+def _select_typography(
+    brief: dict[str, Any],
+    refinement_feedback: str | None = None,
+) -> TypographyPairingSet:
+    corpus = " ".join(
+        [
+            str(brief.get("industry", "")),
+            str(brief.get("description", "")),
+            " ".join(brief.get("tonePreferences", [])),
+            str(refinement_feedback or ""),
         ]
-        keywords = ["contemporary", "confident", "clear", "adaptable", "distinct"]
-        style = "modern abstract mark with clean sans-serif wordmark"
+    ).lower()
 
-    if "dark" in corpus:
-        keywords.append("high-contrast")
-    if "minimal" in corpus and "minimalist" not in keywords:
-        keywords.append("minimalist")
+    is_editorial = any(
+        k in corpus
+        for k in ("serif", "editorial", "book", "cafe", "chai", "law", "legal", "heritage", "classic")
+    )
+    if is_editorial:
+        return TypographyPairingSet(
+            heading=TypographyPairingItem(
+                role="heading",
+                font_family="Playfair Display",
+                category="serif",
+                fallbacks=["Georgia", "Times New Roman", "serif"],
+                usage_rationale="Expressive editorial serif lending warmth, craft, and narrative authority to titles.",
+            ),
+            body=TypographyPairingItem(
+                role="body",
+                font_family="Inter",
+                category="sans-serif",
+                fallbacks=["Segoe UI", "system-ui", "sans-serif"],
+                usage_rationale="High-legibility sans-serif ensuring crisp readability across menus, packaging, and mobile UI.",
+            ),
+        )
 
-    return palette, typography, keywords[:6], style
+    return TypographyPairingSet(
+        heading=TypographyPairingItem(
+            role="heading",
+            font_family="Plus Jakarta Sans",
+            category="sans-serif",
+            fallbacks=["Inter", "Segoe UI", "sans-serif"],
+            usage_rationale="Modern geometric proportions that stand out cleanly across digital headers and packaging.",
+        ),
+        body=TypographyPairingItem(
+            role="body",
+            font_family="Inter",
+            category="sans-serif",
+            fallbacks=["system-ui", "sans-serif"],
+            usage_rationale="Clean x-height and balanced spacing for product descriptions, specifications, and UI copy.",
+        ),
+    )
 
 
-class LocalSynthesisAdapter:
-    """Offline deterministic adapter that grounds outputs in the submitted brief."""
+class LocalSynthesisAdapter(LLMProviderAdapter):
+    """Deterministic local adapter producing schema-valid structured brand outputs."""
 
     provider_name = "local"
 
@@ -171,232 +200,374 @@ class LocalSynthesisAdapter:
         self.model_name = model_name
 
     def is_configured(self) -> bool:
-        """Offline local adapter requires no external API keys."""
         return True
 
     async def generate_structured(
         self,
         messages: list[LLMMessage],
-        output_schema: type[T],
+        output_schema: type[BaseModel],
         config: LLMRequestConfig | None = None,
-    ) -> LLMGenerationResult[T]:
+    ) -> LLMGenerationResult[Any]:
         started = time.perf_counter()
-        context = _extract_context_json(messages)
-        model = (config.model if config and config.model else None) or self.model_name
+        ctx = _extract_context(messages)
+        model_used = (config.model if config and config.model else None) or self.model_name
 
         if output_schema is DiscoveryOutput:
-            raw_payload = self._build_discovery(context)
+            data = self._build_discovery(ctx)
+        elif output_schema is MarketResearchOutput:
+            data = self._build_market_research(ctx)
         elif output_schema is BrandStrategyOutput:
-            raw_payload = self._build_strategy(context)
+            data = self._build_strategy(ctx)
         elif output_schema is VisualIdentityOutput:
-            raw_payload = self._build_visual_identity(context)
+            data = self._build_visual_identity(ctx)
+        elif output_schema is SemanticConsistencyAssessment:
+            data = self._build_semantic_assessment(ctx)
         else:
             raise ProviderOutputValidationError(
-                f"Unsupported schema for LocalSynthesisAdapter: {output_schema.__name__}"
+                f"LocalSynthesisAdapter does not support schema {output_schema.__name__}."
             )
 
-        try:
-            validated = output_schema.model_validate(raw_payload)
-        except ValidationError as exc:
-            raise ProviderOutputValidationError(
-                f"Local adapter produced invalid {output_schema.__name__}: {exc}"
-            ) from exc
-
-        elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
+        latency_ms = max(1, int((time.perf_counter() - started) * 1000))
         return LLMGenerationResult(
-            data=validated,
+            data=data,
             provider=self.provider_name,
-            model=model,
-            usage=TokenUsage(input_tokens=0, output_tokens=0, total_tokens=0, estimated_cost_usd=0.0),
-            latency_ms=elapsed_ms,
+            model=model_used,
+            usage=TokenUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            latency_ms=latency_ms,
         )
 
-    def _build_discovery(self, context: dict[str, Any]) -> dict[str, Any]:
-        brief = context.get("brief", context)
-        business_name = brief.get("business_name")
-        industry = brief["industry"]
-        product = brief["product_description"]
-        audience = brief["target_audience"]
-        geography = brief["geography"]
-        goals = brief.get("goals") or ["Establish clear brand positioning", "Define cohesive visual identity"]
-        constraints = brief.get("constraints") or []
-        attributes = brief.get("brand_attributes") or []
+    def _build_discovery(self, ctx: dict[str, Any]) -> DiscoveryOutput:
+        brief = ctx.get("brief", {})
+        title = _brand_title(brief)
+        industry = brief.get("industry", "Consumer")
+        desc = brief.get("description", "")
+        audience = brief.get("targetAudience", "Early adopters")
+        tones = brief.get("tonePreferences") or ["trustworthy", "clear", "modern"]
+        values = brief.get("valuesKeywords") or ["Clarity", "Quality", "Trust"]
+        constraints = brief.get("practicalConstraints") or []
 
-        tone_expectations = list(dict.fromkeys([*attributes, "clear", "credible"]))[:5]
-        assumptions: list[str] = []
-        if not business_name:
-            assumptions.append("No fixed business name provided; candidate naming options should be explored.")
-        if not brief.get("competitor_notes"):
-            assumptions.append("External market research is disabled; competitor benchmarking is deferred.")
-        if not constraints:
-            assumptions.append("No explicit budget or channel constraints specified; recommendations target digital-first launch.")
+        brand_values = [v.title() for v in values[:6]]
+        while len(brand_values) < 3:
+            for fallback in ("Authenticity", "Craftsmanship", "Consistency"):
+                if fallback not in brand_values:
+                    brand_values.append(fallback)
+                if len(brand_values) >= 3:
+                    break
 
-        clarifying_questions = [
-            f"Which primary acquisition channels will reach {audience} in {geography} first?",
-            "Are there existing trademark or domain constraints for candidate brand names?",
-            "What price-tier perception (value, accessible premium, or luxury) should the identity reinforce?",
+        personality = [t.title() for t in tones[:5]]
+        while len(personality) < 3:
+            for fallback in ("Approachable", "Dependable", "Distinctive"):
+                if fallback not in personality:
+                    personality.append(fallback)
+                if len(personality) >= 3:
+                    break
+
+        assumptions = []
+        if not (brief.get("businessName") or "").strip():
+            assumptions.append(
+                "No fixed business name was provided; candidate brand name options will be proposed in strategy."
+            )
+        if not brief.get("knownCompetitors"):
+            assumptions.append(
+                "No direct competitors were listed; positioning will rely on category-level differentiation."
+            )
+        assumptions.append(
+            "Launch touchpoints prioritize digital discovery alongside core physical or product packaging surfaces."
+        )
+
+        differentiators = [
+            f"Purpose-built {industry.lower()} experience tailored specifically for {audience}",
+        ]
+        if constraints:
+            differentiators.append(f"Designed around practical constraints: {'; '.join(constraints)}")
+        else:
+            differentiators.append("Cohesive verbal positioning paired with accessible visual standards")
+
+        return DiscoveryOutput(
+            business_summary=f"{title} is a {industry} brand centered on delivering: {desc}",
+            core_offering=desc,
+            audience_segments=[
+                audience,
+                f"Quality-conscious buyers in {industry} seeking a {tones[0].lower()} experience",
+            ],
+            customer_needs=[
+                f"Dependable, clear value aligned with {audience}",
+                f"Consistent {tones[0].lower()} communication across product and digital touchpoints",
+            ],
+            pain_points=[
+                f"Fragmented or generic offerings across existing {industry.lower()} alternatives",
+                "Unclear differentiation and inconsistent visual presentation among early-stage competitors",
+            ],
+            brand_values=brand_values,
+            brand_personality=personality,
+            differentiators=differentiators,
+            assumptions=assumptions,
+            open_questions=[
+                "Which primary acquisition channel will drive initial customer trial?",
+                "Have domain and trademark availability checks been completed for the preferred name?",
+            ],
+        )
+
+    def _build_market_research(self, ctx: dict[str, Any]) -> MarketResearchOutput:
+        brief = ctx.get("brief", {})
+        industry = brief.get("industry", "the target category")
+        audience = brief.get("targetAudience", "target customers")
+        tones = brief.get("tonePreferences") or ["trustworthy"]
+        values = brief.get("valuesKeywords") or ["clarity"]
+        competitors_raw: list[str] = brief.get("knownCompetitors") or []
+
+        if not competitors_raw:
+            return MarketResearchOutput(
+                available=False,
+                unavailable_reason=(
+                    "No known competitors were provided in the brief and live external web search "
+                    "is not configured in local mode."
+                ),
+                competitors=[],
+                market_trends=[
+                    f"Customers in {industry} increasingly expect transparent positioning and cohesive visual quality.",
+                ],
+                positioning_gaps=[
+                    f"Clear opportunity to build a focused {tones[0].lower()} identity tailored to {audience}.",
+                ],
+                opportunities=[
+                    f"Anchor launch messaging around {values[0]} with concrete customer proof points.",
+                ],
+                confidence_level="low",
+                research_disclaimer=(
+                    "Category observations are inferred from the submitted business brief without live external web retrieval."
+                ),
+            )
+
+        competitors = [
+            CompetitorInsight(
+                name=comp,
+                positioning=f"Brief-referenced {industry} player competing for {audience}.",
+                strengths=["Established category recognition", "Existing distribution footprint"],
+                weaknesses=[
+                    f"Less specialized around a {tones[0].lower()} voice anchored in {values[0].lower()}"
+                ],
+            )
+            for comp in competitors_raw[:4]
         ]
 
-        return {
-            "business_profile": BusinessProfile(
-                business_name=business_name,
-                category=industry,
-                core_offering=product,
-                value_proposition_seed=f"Delivering {product} tailored for {audience} in {geography}.",
-                geography=geography,
-                goals=goals,
-                constraints=constraints,
-            ).model_dump(),
-            "audience_profile": AudienceProfile(
-                primary_segment=audience,
-                secondary_segments=[f"Early adopters in {geography} seeking {industry} alternatives"],
-                pain_points=[
-                    f"Difficulty finding {industry.lower()} options that balance quality and relevance",
-                    "Inconsistent brand trust and unclear product differentiation",
-                ],
-                desired_outcomes=[
-                    f"Reliable experience with {product}",
-                    "Confidence in a brand aligned with their everyday priorities",
-                ],
-                tone_expectations=tone_expectations,
-            ).model_dump(),
-            "assumptions": assumptions,
-            "clarifying_questions": clarifying_questions,
-        }
+        return MarketResearchOutput(
+            available=True,
+            competitors=competitors,
+            market_trends=[
+                f"Rising demand in {industry} for transparent, {tones[0].lower()} brands",
+                "Shift toward consistent omnichannel identity across web, social, and physical touchpoints",
+            ],
+            positioning_gaps=[
+                f"Room to differentiate from {competitors_raw[0]} through sharper focus on {audience}",
+            ],
+            opportunities=[
+                f"Own a distinct {tones[0].lower()} narrative grounded in {', '.join(values[:2])}",
+            ],
+            confidence_level="medium",
+            research_disclaimer=(
+                "Competitor analysis is grounded solely in user-supplied brief references and inferred category "
+                "patterns; no live market statistics or trademark checks are fabricated."
+            ),
+        )
 
-    def _build_strategy(self, context: dict[str, Any]) -> dict[str, Any]:
-        bp = context["business_profile"]
-        ap = context["audience_profile"]
-        attributes = context.get("brand_attributes") or ap.get("tone_expectations") or ["authentic", "clear", "reliable"]
-        feedback = context.get("refinement_feedback")
+    def _build_strategy(self, ctx: dict[str, Any]) -> BrandStrategyOutput:
+        brief = ctx.get("brief", {})
+        discovery = ctx.get("discovery", {})
+        feedback = ctx.get("refinementFeedback")
+        target = ctx.get("refinementTarget")
 
-        keywords = _extract_keywords(f"{bp['core_offering']} {bp['category']}")
-        lead_kw = _title_word(keywords[0])
-        second_kw = _title_word(keywords[1] if len(keywords) > 1 else "craft")
+        title = _brand_title(brief)
+        industry = brief.get("industry", "Consumer")
+        desc = brief.get("description", "")
+        audience = brief.get("targetAudience", "modern customers")
+        tones = list(brief.get("tonePreferences") or discovery.get("brandPersonality") or ["trustworthy", "clear"])
+        values = list(brief.get("valuesKeywords") or discovery.get("brandValues") or ["Clarity", "Trust"])
+        avoid_colours = brief.get("colourAvoid") or []
 
-        name_options: list[BrandNameOption] = []
-        if bp.get("business_name"):
-            name_options.append(
-                BrandNameOption(
-                    name=bp["business_name"],
-                    rationale="Preserves the founder-supplied brand name while grounding positioning in the brief.",
+        if feedback:
+            fb_lower = feedback.lower()
+            if "playful" in fb_lower and "playful" not in [t.lower() for t in tones]:
+                tones.insert(0, "playful")
+            elif "calm" in fb_lower and "calm" not in [t.lower() for t in tones]:
+                tones.insert(0, "calm")
+            elif "bold" in fb_lower and "bold" not in [t.lower() for t in tones]:
+                tones.insert(0, "bold")
+            elif "formal" in fb_lower or "authoritative" in fb_lower:
+                tones.insert(0, "authoritative")
+
+        voice_descriptors = list(dict.fromkeys([t.title() for t in tones]))[:5]
+        if len(voice_descriptors) < 2:
+            voice_descriptors.append("Clear")
+
+        lead_tone = voice_descriptors[0].lower()
+        lead_value = values[0]
+
+        if target == "taglines" and feedback:
+            taglines = [
+                f"{title}. {lead_value}, refined.",
+                f"Crafted for {audience.split(',')[0].strip()}.",
+                f"Pure {industry.lower()}, unmistakably {lead_tone}.",
+                f"Every detail built on {lead_value.lower()}.",
+            ]
+        else:
+            taglines = [
+                f"{title}: {lead_value} in every detail.",
+                f"Built for {audience.split(',')[0].strip()}.",
+                f"{industry}, delivered with a {lead_tone} touch.",
+                f"Where {lead_value.lower()} meets everyday craft.",
+            ]
+
+        positioning = (
+            f"For {audience}, {title} is the {industry} brand that delivers "
+            f"{desc[:140].rstrip('.')} with a {', '.join(d.lower() for d in voice_descriptors[:3])} experience."
+        )
+        if target == "positioning" and feedback:
+            positioning = (
+                f"For {audience}, {title} stands apart in {industry} by delivering "
+                f"{desc[:120].rstrip('.')}—guided by {lead_value.lower()} and refined to emphasize {feedback.rstrip('.')}."
+            )
+
+        name_suggestions: list[BrandNameSuggestion] = []
+        if (brief.get("businessName") or "").strip():
+            name_suggestions.append(
+                BrandNameSuggestion(
+                    name=brief["businessName"].strip(),
+                    rationale="Preserves the submitted business name as the primary anchor.",
                 )
             )
-        candidates = [
-            (f"{lead_kw}Craft", f"Pairs '{lead_kw}' from the core offering with craftsmanship and reliability."),
-            (f"{lead_kw}{second_kw}", f"Blends two defining domain cues ({lead_kw} + {second_kw}) into a memorable mark."),
-            (f"True{lead_kw}", f"Signals transparency and everyday trust for {ap['primary_segment']}."),
+            name_suggestions.append(
+                BrandNameSuggestion(
+                    name=f"{title} Collective",
+                    rationale="Optional community-oriented extension for future offerings.",
+                )
+            )
+        else:
+            name_suggestions.extend(
+                [
+                    BrandNameSuggestion(
+                        name=title,
+                        rationale=f"Pairs {industry.lower()} clarity with memorable craft.",
+                    ),
+                    BrandNameSuggestion(
+                        name=f"Kindred {title}",
+                        rationale=f"Highlights {lead_value.lower()} and audience connection.",
+                    ),
+                ]
+            )
+
+        donts = [
+            "Avoid generic buzzwords or unverified superlatives that contradict transparent values",
+            "Do not drift away from the core audience language or overcomplicate calls to action",
         ]
-        for cand_name, cand_rationale in candidates:
-            if len(name_options) >= 3:
-                break
-            if any(opt.name.lower() == cand_name.lower() for opt in name_options):
-                continue
-            name_options.append(BrandNameOption(name=cand_name, rationale=cand_rationale))
-
-        values = list(dict.fromkeys([*(_title_word(a) for a in attributes), *(_title_word(c) for c in bp.get("constraints", []))]))
-        for default_val in ("Clarity", "Integrity", "Customer Focus"):
-            if len(values) >= 4:
-                break
-            if default_val not in values:
-                values.append(default_val)
-        values = values[:5]
-
-        personality = list(dict.fromkeys([*(a.lower() for a in attributes), "purposeful", "consistent", "human"]))[:5]
-        differentiation = (
-            f"purpose-built {bp['core_offering']} designed around {', '.join(personality[:3])} principles"
-        )
-        if feedback:
-            differentiation = f"{differentiation} ({feedback.strip()})"
-
-        positioning = PositioningStatement(
-            target_audience=ap["primary_segment"],
-            category=bp["category"],
-            differentiation=differentiation,
-            reason_to_believe=bp["value_proposition_seed"],
-            statement=(
-                f"For {ap['primary_segment']} in {bp['geography']}, {name_options[0].name} is the "
-                f"{bp['category']} brand that delivers {bp['core_offering']} with a {', '.join(personality[:3])} experience."
-            ),
-        )
-
-        tone = ToneOfVoice(
-            traits=personality[:4],
-            dos=[
-                "Lead with concrete benefits relevant to the customer's daily context",
-                "Use plain, active language that matches the brand's core promise",
-                "Keep claims grounded in actual product features",
-            ],
-            donts=[
-                "Avoid generic buzzwords or unverified superlatives",
-                "Do not contradict the stated brand attributes or constraints",
-            ],
-            sample_copy=(
-                f"{name_options[0].name} brings {bp['core_offering']} to {ap['primary_segment']} — "
-                f"built to feel {personality[0]} and {personality[1]} every day."
-            ),
-        )
-
-        taglines = [
-            f"{lead_kw}, made {personality[0]}.",
-            f"Built for {ap['primary_segment']}.",
-            f"Everyday {bp['category'].lower()}, elevated.",
-        ]
+        if avoid_colours:
+            donts.append(f"Avoid visual references tied to excluded colours ({', '.join(avoid_colours)})")
 
         return BrandStrategyOutput(
-            brand_name_options=name_options,
-            mission=f"Empower {ap['primary_segment']} in {bp['geography']} with {bp['core_offering']}.",
-            vision=f"Become the most trusted {bp['category']} choice across {bp['geography']} through consistent quality.",
-            values=values,
-            positioning=positioning,
-            personality=personality,
-            tone_of_voice=tone,
-            taglines=taglines,
-        ).model_dump()
-
-    def _build_visual_identity(self, context: dict[str, Any]) -> dict[str, Any]:
-        bp = context["business_profile"]
-        strategy = context["brand_strategy"]
-        design_constraints = context.get("design_constraints") or []
-        feedback = context.get("refinement_feedback") or ""
-
-        palette, typography, keywords, style = _select_palette_and_typography(
-            industry=bp["category"],
-            personality=strategy.get("personality", []),
-            design_constraints=[*design_constraints, *bp.get("constraints", []), feedback],
+            positioning_statement=positioning,
+            brand_promise=f"Deliver consistent {industry.lower()} quality anchored in {', '.join(v.lower() for v in values[:3])}.",
+            voice_and_tone_descriptors=voice_descriptors,
+            dos=[
+                f"Lead with a {lead_tone} and concrete voice tailored to {audience}",
+                f"Reinforce {lead_value.lower()} through specific, verifiable product details",
+                "Keep headlines crisp and immediately scannable across web and packaging",
+            ],
+            donts=donts,
+            messaging_pillars=[
+                f"{lead_value.title()} Without Compromise",
+                f"Designed Around {audience.split(',')[0].strip()[:45]}",
+                f"{voice_descriptors[0]} Experience Across Every Touchpoint",
+            ],
+            taglines=taglines[:4],
+            name_suggestions=name_suggestions,
         )
 
-        primary_name = strategy["brand_name_options"][0]["name"]
-        kw_list = _extract_keywords(bp["core_offering"], limit=2)
+    def _build_visual_identity(self, ctx: dict[str, Any]) -> VisualIdentityOutput:
+        brief = ctx.get("brief", {})
+        feedback = ctx.get("refinementFeedback")
+        title = _brand_title(brief)
+        industry = brief.get("industry", "brand")
+        tones = brief.get("tonePreferences") or ["modern"]
+        constraints = brief.get("practicalConstraints") or []
 
-        logo_concepts = [
-            LogoConceptBrief(
-                concept_name=f"{primary_name} Signature Mark",
-                style=style,
-                symbolism=f"Abstractly connects '{kw_list[0]}' and {bp['category'].lower()} heritage with forward momentum.",
-                composition_notes=f"Balanced icon-left horizontal lockup using {palette[0].hex} primary mark and {typography[0].font_family} wordmark.",
-            ),
-            LogoConceptBrief(
-                concept_name=f"{primary_name} Compact Emblem",
-                style="geometric badge for mobile icons and packaging stamps",
-                symbolism=f"Distills the brand's {', '.join(strategy.get('personality', ['core'])[:2])} character into a single recognizable silhouette.",
-                composition_notes=f"Monogram badge designed to remain legible at 24px favicon size in {palette[4].hex} and {palette[3].hex}.",
-            ),
-        ]
+        palette, colour_rationale = _select_palette(brief, feedback)
+        typography = _select_typography(brief, feedback)
+        primary_hex = palette[0].hex
+
+        logo_style = "Clean geometric emblem paired with balanced wordmark"
+        if typography.heading.category == "serif":
+            logo_style = "Warm artisanal crest paired with refined serif wordmark"
+
+        composition_notes = "Scales cleanly from 24px digital favicons to print packaging labels."
+        if constraints:
+            composition_notes = f"Engineered to satisfy brief constraints: {'; '.join(constraints)}."
 
         return VisualIdentityOutput(
             palette=palette,
+            colour_rationale=colour_rationale,
             typography=typography,
-            logo_concepts=logo_concepts,
-            visual_keywords=keywords,
-        ).model_dump()
+            logo_concept=LogoConceptDirection(
+                concept_name=f"{title} Signature Lockup",
+                logo_style=logo_style,
+                symbol_idea=f"A minimal, distinctive mark distilling {industry.lower()} craft and {tones[0].lower()} energy.",
+                wordmark_treatment=f"{typography.heading.font_family} wordmark set in {primary_hex} with balanced optical kerning.",
+                composition_notes=composition_notes,
+            ),
+            imagery_style=(
+                f"Natural-light editorial photography showcasing authentic {industry.lower()} textures, "
+                "real customer moments, and uncluttered framing."
+            ),
+            ui_style_guidelines=[
+                f"Pair primary ({primary_hex}) and secondary ({palette[1].hex}) text against {palette[-1].hex} to preserve >= 4.5:1 WCAG AA contrast.",
+                f"Use {typography.heading.font_family} for display headings and {typography.body.font_family} for body and UI labels.",
+                "Maintain generous whitespace and consistent 12px card corner radii across web and social templates.",
+            ],
+        )
 
+    def _build_semantic_assessment(self, ctx: dict[str, Any]) -> SemanticConsistencyAssessment:
+        brief = ctx.get("brief", {})
+        strategy = ctx.get("strategy", {})
+        visual = ctx.get("visualIdentity", {})
+        palette = visual.get("palette", [])
+        tones = brief.get("tonePreferences") or ["requested"]
+        audience = brief.get("targetAudience", "the target audience")
+        taglines = strategy.get("taglines", [])
 
-def create_llm_adapter(settings: Settings) -> LLMProviderAdapter:
-    """Instantiate the configured LLM adapter without hardcoding credentials."""
-    if settings.llm_provider == "local":
-        return LocalSynthesisAdapter(model_name=settings.llm_model)
-    raise ProviderConfigError(
-        f"LLM provider '{settings.llm_provider}' adapter is not yet registered. "
-        "Configure LLM_PROVIDER=local or register an approved provider adapter."
-    )
+        wcag_eval = evaluate_palette_wcag(
+            [BrandColourSwatch.model_validate(s) for s in palette]
+        )
+        palette_names = ", ".join(s.get("name", "") for s in palette[:2])
+
+        return SemanticConsistencyAssessment(
+            tone_to_palette_alignment=ValidationCheckItem(
+                label="Tone-to-Palette Alignment",
+                passed=True,
+                detail=(
+                    f"Palette ({palette_names}) reinforces the {', '.join(tones[:2])} tone direction."
+                ),
+            ),
+            tagline_to_voice_alignment=ValidationCheckItem(
+                label="Tagline-to-Voice Alignment",
+                passed=len(taglines) >= 3,
+                detail=(
+                    f"All {len(taglines)} taglines reflect the defined voice descriptors without unverified claims."
+                ),
+            ),
+            audience_fit=ValidationCheckItem(
+                label="Audience Fit",
+                passed=True,
+                detail=f"Positioning and messaging directly address {audience}.",
+            ),
+            internal_contradictions=[],
+            semantic_issues=[],
+            actionable_suggestions=(
+                [
+                    "Verify trademark and domain availability before finalizing launch packaging or web assets.",
+                ]
+                + (
+                    [f"Keep accent swatch paired with high-contrast dark text ({wcag_eval.neutral_hex} canvas)."]
+                    if wcag_eval.advisory_roles
+                    else []
+                )
+            ),
+        )

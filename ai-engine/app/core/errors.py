@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.core.logging import get_logger
+from app.core.logging import get_logger, redact_secrets
 from app.core.middleware import get_request_id
 from app.schemas.common import ErrorDetail, ErrorEnvelope, ErrorPayload
 
@@ -29,10 +29,24 @@ class AIServiceError(Exception):
 
 
 class BriefValidationError(AIServiceError):
-    """Raised when incoming brief data fails business or schema rules."""
+    """Raised when incoming brief or refinement data fails validation rules."""
 
     def __init__(self, message: str, details: list[ErrorDetail] | None = None) -> None:
-        super().__init__("VALIDATION_ERROR", message, 422, details)
+        super().__init__("VALIDATION_ERROR", message, 400, details)
+
+
+class NotFoundError(AIServiceError):
+    """Raised when a requested run is not found."""
+
+    def __init__(self, message: str = "The requested generation run was not found.") -> None:
+        super().__init__("NOT_FOUND", message, 404)
+
+
+class ConflictError(AIServiceError):
+    """Raised when a conflicting run or refinement request is active."""
+
+    def __init__(self, message: str = "Another run or refinement is already active.") -> None:
+        super().__init__("CONFLICT", message, 409)
 
 
 class UnauthorizedInternalRequestError(AIServiceError):
@@ -46,11 +60,11 @@ class ProviderUnavailableError(AIServiceError):
     """Raised when the configured LLM provider is unavailable or misconfigured."""
 
     def __init__(self, message: str = "LLM provider is currently unavailable.") -> None:
-        super().__init__("AI_SERVICE_UNAVAILABLE", message, 503)
+        super().__init__("AI_SERVICE_UNAVAILABLE", message, 502)
 
 
 class ProviderTimeoutError(AIServiceError):
-    """Raised when an LLM provider call exceeds the configured timeout."""
+    """Raised when an LLM provider call or workflow exceeds the configured timeout."""
 
     def __init__(self, message: str = "LLM provider request timed out.") -> None:
         super().__init__("AI_SERVICE_TIMEOUT", message, 504)
@@ -106,7 +120,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             exc.code,
             exc.status_code,
             request_id,
-            exc.message,
+            redact_secrets(exc.message),
         )
         return _error_response(
             status_code=exc.status_code,
@@ -124,15 +138,16 @@ def register_exception_handlers(app: FastAPI) -> None:
         request_id = get_request_id(request)
         details = [
             ErrorDetail(
-                field=".".join(str(part) for part in err.get("loc", []) if part != "body"),
+                field=".".join(str(part) for part in err.get("loc", []) if part != "body")
+                or "body",
                 issue=str(err.get("msg", "Invalid value")),
             )
             for err in exc.errors()
         ]
         return _error_response(
-            status_code=422,
+            status_code=400,
             code="VALIDATION_ERROR",
-            message="Request validation failed.",
+            message="The request payload is invalid.",
             request_id=request_id,
             details=details,
         )
@@ -143,10 +158,10 @@ def register_exception_handlers(app: FastAPI) -> None:
         exc: Exception,
     ) -> JSONResponse:
         request_id = get_request_id(request)
-        logger.exception("Unhandled error request_id=%s", request_id, exc_info=exc)
+        logger.exception("Unhandled error request_id=%s err=%s", request_id, type(exc).__name__)
         return _error_response(
             status_code=500,
             code="INTERNAL_ERROR",
-            message="An unexpected internal error occurred.",
+            message="An internal AI engine error occurred.",
             request_id=request_id,
         )

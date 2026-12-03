@@ -1,23 +1,31 @@
 # BrandSynth AI Engine
 
-Multi-agent Python service built with FastAPI, Pydantic v2, and LangGraph.
+Multi-agent Python service built with **FastAPI**, **Pydantic v2**, and **LangGraph**, aligned with `frontend/src/types/brand.ts`, `backend/`, and the BrandSynth AI Project Report.
 
-## Implemented MVP Pipeline
+## Multi-Agent Pipeline
 
-1. **Brand Discovery Agent** (`app/agents/discovery.py`): Extracts `business_profile`, `audience_profile`, `assumptions`, and `clarifying_questions`.
-2. **Brand Strategy Agent** (`app/agents/strategy.py`): Generates `brand_name_options`, `mission`, `vision`, `values`, `positioning`, `personality`, `tone_of_voice`, and `taglines`.
-3. **Visual Identity Agent** (`app/agents/visual_identity.py`): Generates HEX-validated `palette`, `typography` roles, `logo_concepts`, and `visual_keywords`.
-4. **LangGraph Orchestrator** (`app/workflows/graph.py`, `app/workflows/orchestrator.py`): Connects `validate_brief -> discovery -> brand_strategy -> visual_identity -> assemble_output` with typed `BrandState`, execution traces, and early failure short-circuiting.
+1. **Brief Validation (`validate_brief`)**: Normalizes and validates `BusinessBriefInput` bounds (`businessName` 2–80, `description` 30–2000, `industry` 2–60, `targetAudience` 10–500, `tonePreferences` max 5).
+2. **Brand Discovery Agent (`app/agents/discovery.py`)**: Produces `DiscoveryOutput` (`businessSummary`, `coreOffering`, `audienceSegments`, `customerNeeds`, `painPoints`, `brandValues`, `brandPersonality`, `differentiators`, `assumptions`, `openQuestions`).
+3. **Market Research Agent (`app/agents/market_research.py`)**: Optional, non-blocking competitor and category analysis (`MarketResearchOutput`). Continues gracefully with `available=false` if disabled or unreachable.
+4. **Brand Strategy Agent (`app/agents/strategy.py`)**: Produces `BrandStrategyOutput` (`positioningStatement`, `brandPromise`, `voiceAndToneDescriptors`, `dos`, `donts`, `messagingPillars`, 3–5 `taglines`, `nameSuggestions`).
+5. **Visual Identity Agent (`app/agents/visual_identity.py`)**: Produces `VisualIdentityOutput` with validated `#RRGGBB` palette swatches, deterministic WCAG AA contrast enforcement (`>= 4.5:1`), typography pairings, written logo concept direction, imagery style, and UI guidelines.
+6. **Consistency Validation Agent (`app/agents/consistency_validator.py`)**: Combines authoritative deterministic checks (`completeness`, `hexColourFormat`, `wcagContrast`, `colourAvoid`, tone coverage) with semantic checks (`toneToPaletteAlignment`, `taglineToVoiceAlignment`, `audienceFit`, `internalContradictions`).
+7. **LangGraph Orchestrator (`app/workflows/graph.py`, `app/workflows/orchestrator.py`)**: Connects all agents over a typed `BrandState`, enforces per-node/run timeouts and model-call caps, supports bounded correction retries, and provides Sprint 4 targeted refinement (`refine_router`).
 
-## Model-Provider Adapter Interface
+## HTTP Endpoints
 
-All agents depend on the `LLMProviderAdapter` protocol (`app/services/llm/base.py`):
+- `GET /health` — Service liveness and LLM adapter configuration status.
+- `POST /v1/generate` (and `/internal/v1/generate`) — Execute full multi-agent brand generation.
+- `POST /v1/refine` (and `/internal/v1/refine`) — Targeted refinement (`tone`, `taglines`, `colour_palette`, `typography`, `positioning`) re-running only affected agents + validator.
+- `GET /v1/runs/{run_id}` (and `/internal/v1/runs/{run_id}`) — Inspect run progress steps, status, and execution logs.
 
-- `provider_name: str`
-- `is_configured() -> bool`
-- `generate_structured(messages, output_schema, config) -> LLMGenerationResult[T]`
+## Model-Provider Adapters
 
-By default (`LLM_PROVIDER=local` or blank), `create_llm_adapter` selects `LocalSynthesisAdapter` (`app/services/llm/local_adapter.py`) so tests and local development run deterministically without paid LLM API keys. Any future approved provider adapter must implement `LLMProviderAdapter`, normalize vendor exceptions into `ProviderError` subclasses, and read credentials exclusively from environment variables (`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`).
+Configured via environment variables (`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`):
+
+- `local` (default): `LocalSynthesisAdapter` — deterministic, brief-aware structured synthesis with zero external API cost.
+- `openai` / `openai_compatible` / `groq` / `openrouter`: `OpenAICompatibleAdapter` via `httpx`.
+- `gemini`: `GeminiAdapter` via Google Gemini `generateContent` REST API.
 
 ## Local Setup & Verification
 

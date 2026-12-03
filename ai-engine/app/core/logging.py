@@ -1,31 +1,29 @@
-"""Structured logging setup with basic secret redaction."""
+"""Structured logging configuration with secret redaction."""
 
 import logging
-from typing import Any
+import re
 
-_SENSITIVE_KEYS = ("api_key", "authorization", "token", "secret", "password")
+_SECRET_PATTERN = re.compile(
+    r"(api[_-]?key|authorization|bearer|token|secret)\s*[:=]\s*['\"]?([A-Za-z0-9_\-\.]{6,})['\"]?",
+    re.IGNORECASE,
+)
 
 
-def redact_dict(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return a shallow copy with sensitive keys redacted."""
-    sanitized: dict[str, Any] = {}
-    for key, value in payload.items():
-        if any(marker in key.lower() for marker in _SENSITIVE_KEYS):
-            sanitized[key] = "***REDACTED***"
-        else:
-            sanitized[key] = value
-    return sanitized
+def redact_secrets(text: str) -> str:
+    """Mask credential-like patterns before emitting log lines."""
+    return _SECRET_PATTERN.sub(r"\1=[REDACTED]", text)
 
 
 def configure_logging(level: str = "INFO") -> None:
-    """Configure root logging format once."""
+    """Configure root logger format and level for the AI Engine."""
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     logging.basicConfig(
         level=numeric_level,
-        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        force=True,
     )
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Return a module-scoped logger."""
+    """Return a module logger."""
     return logging.getLogger(name)

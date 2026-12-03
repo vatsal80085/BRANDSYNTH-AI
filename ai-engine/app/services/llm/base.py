@@ -46,7 +46,7 @@ class LLMRequestConfig(BaseModel):
     model: str | None = None
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(default=2048, ge=128, le=16384)
-    timeout_seconds: float = Field(default=30.0, gt=0.0, le=120.0)
+    timeout_seconds: float = Field(default=60.0, gt=0.0, le=180.0)
 
 
 class LLMGenerationResult[M: BaseModel](BaseModel):
