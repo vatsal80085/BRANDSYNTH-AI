@@ -7,7 +7,7 @@
     "doc": "docs"
   },
   "scripts": {
-    "dev": "concurrently -n FRONTEND,BACKEND,AI -c blue,green,yellow \"npm run dev --prefix frontend\" \"npm run dev --prefix backend\" \"cd ai-engine && source .venv/bin/activate && uvicorn app.main:app --reload --port 8000\""
+    "dev": "concurrently -n FRONTEND,BACKEND,AI -c blue,green,yellow \"npm run dev --prefix frontend\" \"npm run dev --prefix backend\" \"cd ai-engine && .venv/bin/uvicorn app.main:app --reload --port 8000\""
   },
   "repository": {
     "type": "git",
