@@ -1,6 +1,9 @@
 import { Router } from "express";
-import { healthController } from "../controllers/health.controller";
+import type { Env } from "../config/env";
+import { createHealthController } from "../controllers/health.controller";
 
-export const healthRoutes = Router();
-
-healthRoutes.get("/health", healthController);
+export function createHealthRoutes(config: Env): Router {
+  const router = Router();
+  router.get("/health", createHealthController(config));
+  return router;
+}

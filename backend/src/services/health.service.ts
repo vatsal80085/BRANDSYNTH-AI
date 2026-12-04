@@ -1,13 +1,18 @@
+import type { Env } from "../config/env";
+import { getDatabaseStatus } from "../config/database";
+import { isAiServiceReachable } from "./ai.service";
 import type { HealthResponse } from "../types";
 
-export function getHealth(): HealthResponse {
+export async function getHealth(config: Env): Promise<HealthResponse> {
+  const aiReachable = await isAiServiceReachable(config);
+
   return {
     service: "express-gateway",
-    status: "ok",
+    status: aiReachable ? "ok" : "degraded",
     timestamp: new Date().toISOString(),
     dependencies: {
-      database: "disconnected",
-      aiService: "unreachable",
+      database: getDatabaseStatus(),
+      aiService: aiReachable ? "reachable" : "unreachable",
     },
   };
 }
