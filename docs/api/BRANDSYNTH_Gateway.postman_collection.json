@@ -1,0 +1,163 @@
+{
+  "info": {
+    "name": "BRANDSYNTH Gateway",
+    "description": "Test the Express gateway (:5000) which proxies the AI engine (:8000). Run requests in order.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000" },
+    { "key": "projectId", "value": "" },
+    { "key": "runId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Health",
+      "request": {
+        "method": "GET",
+        "url": { "raw": "{{baseUrl}}/health", "host": ["{{baseUrl}}"], "path": ["health"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "pm.test('ai reachable', () => pm.expect(b.dependencies.aiService).to.eql('reachable'));",
+              "pm.test('database status', () => console.log('database:', b.dependencies.database));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Create Project",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Postman Coffee\",\n  \"businessBrief\": {\n    \"industry\": \"Specialty coffee\",\n    \"productDescription\": \"Small-batch coffee roasted locally every week\",\n    \"targetAudience\": \"Urban commuters\",\n    \"geography\": \"India\",\n    \"goals\": [\"brand positioning\"],\n    \"brandAttributes\": [\"warm\", \"crafted\"]\n  }\n}"
+        },
+        "url": { "raw": "{{baseUrl}}/api/v1/projects", "host": ["{{baseUrl}}"], "path": ["api", "v1", "projects"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('201 Created', () => pm.response.to.have.status(201));",
+              "const b = pm.response.json();",
+              "pm.collectionVariables.set('projectId', b.projectId);",
+              "console.log('saved projectId =', b.projectId);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. List Projects",
+      "request": {
+        "method": "GET",
+        "url": { "raw": "{{baseUrl}}/api/v1/projects", "host": ["{{baseUrl}}"], "path": ["api", "v1", "projects"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": { "exec": ["pm.test('200 OK', () => pm.response.to.have.status(200));"] }
+        }
+      ]
+    },
+    {
+      "name": "4. Get Project",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/projects/{{projectId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "projects", "{{projectId}}"]
+        }
+      }
+    },
+    {
+      "name": "5. Create Run (generate brand)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"options\": { \"enableResearch\": false, \"maxRefinementAttempts\": 2 }\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/projects/{{projectId}}/runs",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "projects", "{{projectId}}", "runs"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('200 OK', () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "pm.collectionVariables.set('runId', b.runId);",
+              "pm.test('run completed', () => pm.expect(b.status).to.eql('completed'));",
+              "pm.test('has taglines', () => pm.expect(b.result.brandProfile.strategy.taglines.length).to.be.above(0));",
+              "console.log('saved runId =', b.runId);",
+              "console.log('taglines =', b.result.brandProfile.strategy.taglines);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Get Run",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/runs/{{runId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "runs", "{{runId}}"]
+        }
+      }
+    },
+    {
+      "name": "7. Error - invalid brief (expect 422)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"name\": \"Bad\",\n  \"businessBrief\": { \"industry\": \"x\" }\n}" },
+        "url": { "raw": "{{baseUrl}}/api/v1/projects", "host": ["{{baseUrl}}"], "path": ["api", "v1", "projects"] }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('422', () => pm.response.to.have.status(422));",
+              "pm.test('VALIDATION_ERROR', () => pm.expect(pm.response.json().error.code).to.eql('VALIDATION_ERROR'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Error - unknown run (expect 404)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/runs/does-not-exist",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "runs", "does-not-exist"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": { "exec": ["pm.test('404', () => pm.response.to.have.status(404));"] }
+        }
+      ]
+    }
+  ]
+}
